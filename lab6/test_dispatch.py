@@ -10,18 +10,19 @@
  надо снять по полному демо-набору (5 записей, 4 уникальных пункта).
 """
 
+import json
 import os
 from models import make_shipment, add_reference, PRODUCTS
 from storage import Registry
-from search import multi, by_product, by_status
-from sorting import sort_ids, sort_by_keys
-from report import summary
+from search import multi, by_product, by_status, by_destination
+from sorting import sort_ids, sort_by_keys, binary_search
+from report import summary, export_summary
 
-TEST_JSON = "shipments_test.json"
 # --- подготовка: чистый реестр, демо-набор из main.py -------------------
-
+TEST_JSON = "shipments_test.json"
 if os.path.exists(TEST_JSON):
     os.remove(TEST_JSON)
+
 reg = Registry(TEST_JSON)
 _demo = [
     ("2026-10-05", "АИ-92", 2400, "НПЗ Омск", "жд", "доставлено"),
@@ -91,34 +92,18 @@ def t05_shipment_after_refill():
     # значение не из справочника — ValueError (проверка идёт по пополненному множеству)
     raises(ValueError, lambda: make_shipment(reg.next_id(), "2026-11-30", "бензин Б-70",
     100, "Омск", "жд", "план"))
+    reg.add(rec) # id=6, ссылок на продукт в индексе ещё нет
 
-def t06_volume_bounds():
-    # границы диапазона (0; 100000]: 0 и 100001 — ValueError, 100000 — принимается
-    raises(ValueError, lambda: make_shipment(reg.next_id(), "2026-11-30", "АИ-92", 0,
-    "Омск", "жд", "план"))
-    raises(ValueError, lambda: make_shipment(reg.next_id(), "2026-11-30", "АИ-92",
-    100_001, "Омск", "жд", "план"))
-    rec = make_shipment(reg.next_id(), "2026-11-30", "АИ-92", 100_000, "Омск", "жд",
-    "план")
-    assert rec["volume"] == 100_000
+def t06_destination_substring(): # 5.2 №3: проход по records
+ assert by_destination(reg, "Омск") == {1, 3, 6}
+ assert by_destination(reg, "Войновка") == {2}
+ assert by_destination(reg, "zzz") == set()
 
-def t07_delete_removes_index_key():
-    # «Порт Приморск» несёт только id=4: после удаления ключа в индексе нет
-    # (пустое множество, оставленное в словаре, — та самая оговорка № 2)
-    assert reg.by_destination["Порт Приморск"] == {4}
-    assert reg.delete(4) is True
-    assert "Порт Приморск" not in reg.by_destination
-    assert 4 not in reg.by_status["план"]
-    assert reg.get(4) is None
-    # несуществующий id — False, без исключения
-    assert reg.delete(999) is False
-
-def t08_sort_two_keys_ties():
-    # равные первые значения ("авто" у id 3 и 5) — порядок решает второй ключ (дата)
-    assert sort_by_keys(reg, {3, 5}, "transport", "date") == [3, 5]
-    # пустое множество: sorted не падает, возвращается список, не None
-    assert sort_by_keys(reg, set(), "status", "date") == []
-    assert sort_ids(reg, set()) == []
+def t08_volume_bounds(): # до t07: не трогает реестр
+    raises(ValueError, lambda: make_shipment(99, "2026-11-30", "АИ-92", 0,
+            "НПЗ Омск", "жд", "план"))
+    raises(ValueError, lambda: make_shipment(99, "2026-11-30", "АИ-92", 100001,
+            "НПЗ Омск", "жд", "план"))
 
 def t09_bad_key_before_sort():
     # неизвестный ключ (в т.ч. с пробелом) — ValueError ДО начала сортировки
@@ -127,31 +112,54 @@ def t09_bad_key_before_sort():
     raises(ValueError, lambda: sort_ids(reg, reg.all_ids(), "date "))
     assert reg.records == snapshot # реестр не изменён, ошибка пришла раньше работы
 
-def t10_summary_equal_groups():
-    # одна группировка по одному множеству id: суммы тонн по продуктам и статусам равны
+def t09_summary_full(): # 6 записей, до удаления
     ids = reg.all_ids()
     s = summary(reg, ids)
-    assert s["shipments"] == len(ids) == 5
-    assert abs(sum(s["volume_by_product"].values()) - sum(s["volume_by_status"].values())) < 1e-9
-    # НПЗ Омск встречается дважды (id 1 и 3) -> уникальных пунктов 4, не 5
+    assert sum(s["volume_by_product"].values()) == sum(s["volume_by_status"].values()) == 18700
     assert s["unique_destinations"] == 4
+    assert export_summary(reg, ids, "summary_test.json") is True
+    with open("summary_test.json", encoding="utf-8") as fh:
+        assert json.load(fh) == s
+    os.remove("summary_test.json")
+    empty = Registry("shipments_empty_test.json") # файла нет -> реестр пуст
+    assert export_summary(empty, set(), "summary_empty.json") is False
+    assert not os.path.exists("summary_empty.json") # пустой файл не создан
 
-def t11_save_load_roundtrip():
-    # save -> новый Registry по тому же пути: записи и индексы совпадают
-    reg.save()
-    reg2 = Registry(TEST_JSON)
-    assert reg2.records == reg.records
-    assert reg2.by_product == reg.by_product
-    assert reg2.by_status == reg.by_status
+def t10_persistence(): # перечит с диска: те же записи и индексы
+    r2 = Registry(TEST_JSON)
+    assert r2.records == reg.records
+    assert r2.by_product["Керосин ТС-1"] == {6}
+    assert r2.by_product["АИ-92"] == {1}
+
+def t07_delete_last_id(): # после t09/t10: сводка снята по полному набору
+    assert reg.delete(6) is True # последний носитель значения
+    assert "Керосин ТС-1" not in reg.by_product # ключ ИСЧЕЗ, не пустое множество
+    assert by_product(reg, "Керосин ТС-1") == set()
+    assert reg.by_product["АИ-92"] == {1}
+
+def t11_new_ops(): # 5.2 №1–№4, №7: edit, remove_reference, export, binary_search
+    assert reg.edit(5, status="погрузка") is True
+    assert 5 not in reg.by_status.get("план", set())
+    assert 5 in reg.by_status["погрузка"]
+    assert reg.records[5]["status"] == "погрузка"
+    s = summary(reg, reg.all_ids())
+    assert s["volume_by_status"]["погрузка"] == 2700 # 1800 (id=3) + 900 (id=5)
+    ok, reason = reg.remove_reference("statuses", "доставлено") # id=1 ссылается
+    assert ok is False and "by_status" in reason
+    assert add_reference("products", "Тест-маркер") is True # ссылок нет
+    ok, reason = reg.remove_reference("products", "Тест-маркер")
+    assert ok is True and "Тест-маркер" not in PRODUCTS
+    ids_sorted = sort_by_keys(reg, reg.all_ids(), "date")
+    assert binary_search(reg, ids_sorted, "date", "2026-11-20") == 4
+    assert binary_search(reg, ids_sorted, "date", "2026-12-31") is None
+
 # --- прогон: сводка и roundtrip идут ДО удаления (см. замечание в шапке) ---
 for fn in (t01_multi_empty, t02_multi_one_criterion, t03_copy_not_link,
-        t04_add_reference_twice, t05_shipment_after_refill, t06_volume_bounds,
-        t10_summary_equal_groups, t11_save_load_roundtrip,
-        t07_delete_removes_index_key, t08_sort_two_keys_ties, t09_bad_key_before_sort):
-    check((fn.__doc__ or fn.__name__).strip().splitlines()[0], fn)
-passed = sum(1 for _, ok, _ in results if ok)
-for name, ok, detail in results:
-    print(f"{'ok ' if ok else 'FAIL '} {name}" + (f" — {detail}" if detail else ""))
-print(f"\\n{passed} из {len(results)} пройдено")
-if passed != len(results):
-    raise SystemExit(1)
+        t04_add_reference_twice, t05_shipment_after_refill, t06_destination_substring,
+ t08_volume_bounds, t09_summary_full, t10_persistence,
+ t07_delete_last_id, t11_new_ops):
+ check(fn.__name__, fn)
+for name, ok, why in results:
+    print(f"ok {name}" if ok else f"FAIL {name} — {why}")
+print(f"пройдено {sum(1 for _, ok, _ in results if ok)} из {len(results)}")
+

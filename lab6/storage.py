@@ -1,11 +1,9 @@
 """Реестр отгрузок: словарь записей + словари-индексы."""
 import json
 import os
-from models import PRODUCTS, STATUSES, TRANSPORT
+from models import DICTS, remove_reference 
 
 class Registry:
-   EDITABLE_FIELDS = ("date", "product", "volume", "destination",
-                       "transport", "status")
    def __init__(self, path="shipments.json"):
       self.path = path
       self.records = {} # id -> запись (dict)
@@ -69,36 +67,39 @@ class Registry:
    
    def all_ids(self):
       return set(self.records)
+   
+   # storage.py — слой реестра и индексов; ссылки проверяет тот, кто их держит
+   def remove_reference(self, name, value):
+   # Меню 8. Отказ с текстом причины при наличии ссылок.
+      if name not in DICTS:
+         raise KeyError(f"нет такого справочника: {name!r}")
+      used = []
+      if name == "products":
+         ids = self.by_product.get(value, set())
+         if ids:
+            used.append(f"by_product: {len(ids)} записей")
+      elif name == "statuses":
+         ids = self.by_status.get(value, set())
+         if ids:
+            used.append(f"by_status: {len(ids)} записей")
+      elif name == "transports":
+         count = sum(1 for r in self.records.values() if r["transport"] == value)
+         if count:
+            used.append(f"records: {count} записей (индекса нет)")
+      if used:
+         return False, "значение используется — " + "; ".join(used)
+      ok = remove_reference(name, value) # models: диск, не индексы
+      return ok, "" if ok else "значения нет в справочнике"
 
-      def edit(self, shipment_id, **fields):
-         """Правка записи (задание 5.2 № 2).
-         Смена индексированного поля — _index_remove по старым значениям и
-         _index_add по новым, затем save. Обновить records и забыть индексы
-         нельзя: сводка врала бы при формально верном реестре."""
-         unknown = set(fields) - set(self.EDITABLE_FIELDS)
-         if unknown:
-               raise KeyError(f"нельзя менять поля: {', '.join(sorted(unknown))}")
-         rec = self.records.get(shipment_id)
-         if rec is None:
-               return False
-         new = dict(rec)
-         for key, value in fields.items():
-               if key == "volume":
-                  new[key] = float(value)
-               elif key == "destination":
-                  new[key] = value.strip()
-               else:
-                  new[key] = value
-         if new["product"] not in PRODUCTS:
-               raise ValueError(f"нефтепродукт не из справочника: {new['product']!r}")
-         if new["status"] not in STATUSES:
-               raise ValueError(f"статус не из справочника: {new['status']!r}")
-         if new["transport"] not in TRANSPORT:
-               raise ValueError(f"транспорт не из справочника: {new['transport']!r}")
-         if not (0 < new["volume"] <= 100_000):
-               raise ValueError(f"объём вне диапазона (0; 100000]: {new['volume']}")
-         self._index_remove(rec)
-         self.records[shipment_id] = new
-         self._index_add(new)
-         self.save()
-         return True
+   def edit(self, shipment_id, **fields):
+   # Меню 9. Смена индексированного поля:
+   # _index_remove по старым значениям -> обновить поля -> _index_add по новым -> save.
+      rec = self.records.get(shipment_id)
+      if rec is None or not fields:
+         return rec is not None
+      self._index_remove(rec) # старые значения
+      for k, v in fields.items():
+         rec[k] = v
+      self._index_add(rec) # новые значения
+      self.save()
+      return True

@@ -20,12 +20,14 @@ def _load_dicts():
     with open(DICT_PATH, encoding="utf-8") as fh:
         raw = json.load(fh)
         return {k: set(v) for k, v in raw.items()}
+
 DICTS = _load_dicts()
 PRODUCTS = DICTS["products"]
 STATUSES = DICTS["statuses"]
 TRANSPORT = DICTS["transports"]
 DATE_FMT = "%Y-%m-%d"
 
+# models.py — слой справочников: значения в данных, пополнение и удаление на лету
 def _save_dicts():
     with open(DICT_PATH, "w", encoding="utf-8") as fh:
         json.dump({k: sorted(v) for k, v in DICTS.items()},
@@ -39,17 +41,12 @@ def add_reference(name, value):
     if value in DICTS[name]:
         return False
     DICTS[name].add(value)
-    with open(DICT_PATH, "w", encoding="utf-8") as fh:
-        json.dump({k: sorted(v) for k, v in DICTS.items()},
-            fh, ensure_ascii=False, indent=2)
+    _save_dicts()
     return True
 
 def remove_reference(name, value):
-    """Удаление значения из справочника (задание 5.2 № 1).
-
-    Проверку «есть ли записи, ссылающиеся на значение» делает вызывающий
-    код (main.py): модель отвечает только за справочник. Возвращает True,
-    если значение было и удалено."""
+# Слой справочника: убирает значение из DICTS и пишет dicts.json.
+# Ссылки записей НЕ трогает — это слой индексов (Registry.remove_reference)
     if name not in DICTS:
         raise KeyError(f"нет такого справочника: {name!r}")
     if value not in DICTS[name]:
